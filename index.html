@@ -1,0 +1,271 @@
+
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+  <title>Day 4 - Gravity & Physics Bodies</title>
+
+  <!-- A-Frame -->
+  <script src="https://aframe.io/releases/1.6.0/aframe.min.js"></script>
+
+  <!-- Physics system -->
+  <script src="https://cdn.jsdelivr.net/gh/c-frame/aframe-physics-system@v4.2.2/dist/aframe-physics-system.min.js"></script>
+
+  <script>
+    // ==========================================
+    // COMPONENT 1: PINCH GRAB
+    // Add this component to each hand.
+    // ==========================================
+
+    AFRAME.registerComponent('pinch-grab', {
+
+      init: function () {
+
+        this.grabbed = null;
+        this.offset = new THREE.Vector3();
+        this.lastPosition = new THREE.Vector3();
+        this.throwVelocity = new THREE.Vector3();
+        this.lastTime = 0;
+        this.bodyConfig = null;
+
+        this.onPinchStart = this.onPinchStart.bind(this);
+        this.onPinchMove = this.onPinchMove.bind(this);
+        this.onPinchEnd = this.onPinchEnd.bind(this);
+
+        this.el.addEventListener('pinchstarted', this.onPinchStart);
+        this.el.addEventListener('pinchmoved', this.onPinchMove);
+        this.el.addEventListener('pinchended', this.onPinchEnd);
+      },
+
+      onPinchStart: function (event) {
+
+        if (this.grabbed) return;
+
+        const pinchPosition = event.detail.position;
+
+        if (!pinchPosition) return;
+
+        let closestObject = null;
+        let closestDistance = 0.18;
+
+        const objects = document.querySelectorAll('.grabbable');
+
+        const worldPosition = new THREE.Vector3();
+
+        objects.forEach((object) => {
+
+          if (object.hasAttribute('held')) return;
+
+          object.object3D.getWorldPosition(worldPosition);
+
+          const distance = worldPosition.distanceTo(pinchPosition);
+
+          if (distance < closestDistance) {
+            closestDistance = distance;
+            closestObject = object;
+          }
+
+        });
+
+        if (!closestObject) return;
+
+        this.grabbed = closestObject;
+
+        // Save the physics settings before removing the body.
+        this.bodyConfig = Object.assign(
+          {},
+          closestObject.getAttribute('dynamic-body')
+        );
+
+        // Remember where the object is relative to the pinch.
+        closestObject.object3D.getWorldPosition(worldPosition);
+
+        this.offset.copy(worldPosition).sub(pinchPosition);
+
+        this.lastPosition.copy(pinchPosition);
+
+        this.lastTime = performance.now();
+
+        this.throwVelocity.set(0, 0, 0);
+
+        // Mark the object as held.
+        closestObject.setAttribute('held', '');
+
+        // Remove physics while the hand controls its position.
+        closestObject.removeAttribute('dynamic-body');
+
+        console.log('Grabbed:', closestObject);
+      },
+
+      onPinchMove: function (event) {
+
+        if (!this.grabbed) return;
+
+        const pinchPosition = event.detail.position;
+
+        if (!pinchPosition) return;
+
+        const newPosition = pinchPosition.clone().add(this.offset);
+
+        // Calculate hand movement speed for throwing.
+        const now = performance.now();
+        const deltaTime = Math.max((now - this.lastTime) / 1000, 0.001);
+
+        this.throwVelocity
+          .copy(newPosition)
+          .sub(this.lastPosition)
+          .divideScalar(deltaTime);
+
+        // Prevent ridiculously fast throws.
+        if (this.throwVelocity.length() > 6) {
+          this.throwVelocity.setLength(6);
+        }
+
+        this.lastPosition.copy(newPosition);
+        this.lastTime = now;
+
+        // Move the object with the hand.
+        this.grabbed.setAttribute('position', {
+          x: newPosition.x,
+          y: newPosition.y,
+          z: newPosition.z
+        });
+      },
+
+      onPinchEnd: function () {
+
+        if (!this.grabbed) return;
+
+        const object = this.grabbed;
+        const velocity = this.throwVelocity.clone();
+        const physicsSettings = this.bodyConfig;
+
+        this.grabbed = null;
+        this.bodyConfig = null;
+
+        object.removeAttribute('held');
+
+        // Listen for the physics body to be recreated.
+        const onBodyLoaded = () => {
+
+          if (object.body) {
+
+            object.body.velocity.set(
+              velocity.x,
+              velocity.y,
+              velocity.z
+            );
+
+            object.body.wakeUp();
+          }
+
+          object.removeEventListener('body-loaded', onBodyLoaded);
+        };
+
+        object.addEventListener('body-loaded', onBodyLoaded);
+
+        // Restore physics. Gravity and collisions resume.
+        object.setAttribute('dynamic-body', physicsSettings);
+
+        console.log('Released:', object);
+      },
+
+      remove: function () {
+
+        this.el.removeEventListener('pinchstarted', this.onPinchStart);
+        this.el.removeEventListener('pinchmoved', this.onPinchMove);
+        this.el.removeEventListener('pinchended', this.onPinchEnd);
+      }
+
+    });
+
+  </script>
+</head>
+
+<body>
+
+  <a-scene
+    webxr="optionalFeatures: hand-tracking;"
+    physics="gravity: -9.8; debug: false; friction: 0.4; restitution: 0.2">
+
+    <!-- Background -->
+    <a-sky color="#1d3557"></a-sky>
+
+    <!-- Floor -->
+    <a-plane
+      position="0 0 -2"
+      rotation="-90 0 0"
+      width="6"
+      height="6"
+      color="#457b9d"
+      static-body>
+    </a-plane>
+
+    <!-- Table -->
+    <a-box
+      position="0 0.75 -0.5"
+      width="1.2"
+      height="0.05"
+      depth="0.6"
+      color="#a8dadc"
+      static-body>
+    </a-box>
+
+    <!-- LEFT HAND -->
+    <a-entity
+      id="leftHand"
+      hand-tracking-controls="
+        hand: left;
+        modelStyle: mesh;
+        modelColor: #360505;
+      "
+      pinch-grab>
+    </a-entity>
+
+    <!-- RIGHT HAND -->
+    <a-entity
+      id="rightHand"
+      hand-tracking-controls="
+        hand: right;
+        modelStyle: mesh;
+        modelColor: #aafffb;
+      "
+      pinch-grab>
+    </a-entity>
+
+    <!-- RED BOX -->
+    <a-box
+      class="grabbable"
+      position="-0.25 1.1 -0.45"
+      width="0.1"
+      height="0.1"
+      depth="0.1"
+      color="#e63946"
+      dynamic-body="mass: 1; shape: box">
+    </a-box>
+
+    <!-- YELLOW SPHERE -->
+    <a-sphere
+      class="grabbable"
+      position="0 1.25 -0.45"
+      radius="0.06"
+      color="#ffb703"
+      dynamic-body="mass: 0.5; shape: sphere">
+    </a-sphere>
+
+    <!-- GREEN CYLINDER -->
+    <a-cylinder
+      class="grabbable"
+      position="0.25 1.4 -0.45"
+      radius="0.05"
+      height="0.5"
+      color="#2a9d8f"
+      dynamic-body="mass: 0.8; shape: cylinder">
+    </a-cylinder>
+
+  </a-scene>
+
+</body>
+</html>
