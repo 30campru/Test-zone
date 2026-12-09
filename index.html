@@ -1,271 +1,162 @@
-
 <!DOCTYPE html>
 <html>
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <head>
+    <meta charset="utf-8" />
+    <title>Project 1.5 - Steady-Hand Tower Builder</title>
+    <script src="https://aframe.io/releases/1.6.0/aframe.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/gh/c-frame/aframe-physics-system@v4.2.2/dist/aframe-physics-system.min.js"></script>
 
-  <title>Day 4 - Gravity & Physics Bodies</title>
+    <script>
+      AFRAME.registerComponent('hold-physics', {
+        init: function () {
+          this.isGrabbed = false;
 
-  <!-- A-Frame -->
-  <script src="https://aframe.io/releases/1.6.0/aframe.min.js"></script>
+          // Check both hands every frame to see if this entity is currently grabbed
+          this.leftHand = document.querySelector('#leftHand');
+          this.rightHand = document.querySelector('#rightHand');
 
-  <!-- Physics system -->
-  <script src="https://cdn.jsdelivr.net/gh/c-frame/aframe-physics-system@v4.2.2/dist/aframe-physics-system.min.js"></script>
+          // Configure sleep thresholds once the Cannon.js physics body is initialized
+          this.el.addEventListener('body-loaded', () => {
+            const body = this.el.body;
+            body.allowSleep = true;
+            body.sleepSpeedLimit = 0.15; // Freeze when moving slower than 0.15 m/s
+            body.sleepTimeLimit = 0.5;   // Freeze after 0.5 seconds of low movement
+          });
+        },
 
-  <script>
-    // ==========================================
-    // COMPONENT 1: PINCH GRAB
-    // Add this component to each hand.
-    // ==========================================
+        tick: function () {
+          if (!this.el.body) return;
 
-    AFRAME.registerComponent('pinch-grab', {
+          const leftGrab = this.leftHand?.components['hand-tracking-grab-controls']?.grabbedEl;
+          const rightGrab = this.rightHand?.components['hand-tracking-grab-controls']?.grabbedEl;
+          const currentlyGrabbed = (leftGrab === this.el || rightGrab === this.el);
 
-      init: function () {
-
-        this.grabbed = null;
-        this.offset = new THREE.Vector3();
-        this.lastPosition = new THREE.Vector3();
-        this.throwVelocity = new THREE.Vector3();
-        this.lastTime = 0;
-        this.bodyConfig = null;
-
-        this.onPinchStart = this.onPinchStart.bind(this);
-        this.onPinchMove = this.onPinchMove.bind(this);
-        this.onPinchEnd = this.onPinchEnd.bind(this);
-
-        this.el.addEventListener('pinchstarted', this.onPinchStart);
-        this.el.addEventListener('pinchmoved', this.onPinchMove);
-        this.el.addEventListener('pinchended', this.onPinchEnd);
-      },
-
-      onPinchStart: function (event) {
-
-        if (this.grabbed) return;
-
-        const pinchPosition = event.detail.position;
-
-        if (!pinchPosition) return;
-
-        let closestObject = null;
-        let closestDistance = 0.18;
-
-        const objects = document.querySelectorAll('.grabbable');
-
-        const worldPosition = new THREE.Vector3();
-
-        objects.forEach((object) => {
-
-          if (object.hasAttribute('held')) return;
-
-          object.object3D.getWorldPosition(worldPosition);
-
-          const distance = worldPosition.distanceTo(pinchPosition);
-
-          if (distance < closestDistance) {
-            closestDistance = distance;
-            closestObject = object;
+          // Transition: Just Grabbed
+          if (currentlyGrabbed && !this.isGrabbed) {
+            this.isGrabbed = true;
+            this.el.body.wakeUp();
+            // CANNON.Body.KINEMATIC = 2 -> Physics system copies FROM object3D TO body
+            this.el.body.type = CANNON.Body.KINEMATIC;
+            this.el.body.velocity.set(0, 0, 0);
+            this.el.body.angularVelocity.set(0, 0, 0);
           }
 
-        });
+          // Transition: Just Released
+          if (!currentlyGrabbed && this.isGrabbed) {
+            this.isGrabbed = false;
 
-        if (!closestObject) return;
+            // Sync final hand transform into CANNON body
+            this.el.body.position.copy(this.el.object3D.position);
+            this.el.body.quaternion.copy(this.el.object3D.quaternion);
+            this.el.body.velocity.set(0, 0, 0);
+            this.el.body.angularVelocity.set(0, 0, 0);
 
-        this.grabbed = closestObject;
-
-        // Save the physics settings before removing the body.
-        this.bodyConfig = Object.assign(
-          {},
-          closestObject.getAttribute('dynamic-body')
-        );
-
-        // Remember where the object is relative to the pinch.
-        closestObject.object3D.getWorldPosition(worldPosition);
-
-        this.offset.copy(worldPosition).sub(pinchPosition);
-
-        this.lastPosition.copy(pinchPosition);
-
-        this.lastTime = performance.now();
-
-        this.throwVelocity.set(0, 0, 0);
-
-        // Mark the object as held.
-        closestObject.setAttribute('held', '');
-
-        // Remove physics while the hand controls its position.
-        closestObject.removeAttribute('dynamic-body');
-
-        console.log('Grabbed:', closestObject);
-      },
-
-      onPinchMove: function (event) {
-
-        if (!this.grabbed) return;
-
-        const pinchPosition = event.detail.position;
-
-        if (!pinchPosition) return;
-
-        const newPosition = pinchPosition.clone().add(this.offset);
-
-        // Calculate hand movement speed for throwing.
-        const now = performance.now();
-        const deltaTime = Math.max((now - this.lastTime) / 1000, 0.001);
-
-        this.throwVelocity
-          .copy(newPosition)
-          .sub(this.lastPosition)
-          .divideScalar(deltaTime);
-
-        // Prevent ridiculously fast throws.
-        if (this.throwVelocity.length() > 6) {
-          this.throwVelocity.setLength(6);
+            // CANNON.Body.DYNAMIC = 1 -> Gravity takes over and recalculates inertia
+            this.el.body.type = CANNON.Body.DYNAMIC;
+            this.el.body.updateMassProperties();
+            this.el.body.wakeUp();
+          }
         }
+      });
+    </script>
+  </head>
+  <body>
+    <!-- High friction, zero bounce, 20 solver iterations, and sleeping enabled prevent sliding and jitter -->
+    <a-scene
+      webxr="optionalFeatures: hand-tracking;"
+      physics="gravity: -9.8; friction: 0.8; restitution: 0.0; iterations: 20; allowSleep: true; debug: false;"
+    >
+      <!-- Environment & Lighting -->
+      <a-sky color="#14213d"></a-sky>
+      <a-plane position="0 0 -2" rotation="-90 0 0" width="8" height="8" color="#2b2d42" static-body></a-plane>
 
-        this.lastPosition.copy(newPosition);
-        this.lastTime = now;
+      <!-- Supply Table (Left/Center-Left: spans X from -0.625 to -0.075, Z from -0.775 to -0.225) -->
+      <a-box position="-0.35 0.72 -0.5" width="0.55" height="0.05" depth="0.55" color="#8d99ae" static-body></a-box>
 
-        // Move the object with the hand.
-        this.grabbed.setAttribute('position', {
-          x: newPosition.x,
-          y: newPosition.y,
-          z: newPosition.z
-        });
-      },
+      <!-- Target Build Pedestal (Right/Center-Right) -->
+      <a-box position="0.30 0.72 -0.5" width="0.45" height="0.05" depth="0.45" color="#fca311" static-body></a-box>
+      <a-text value="BUILD TOWER HERE" position="0.30 0.82 -0.7" align="center" width="1.2" color="#fca311"></a-text>
 
-      onPinchEnd: function () {
+      <!-- Left & Right Hands -->
+      <a-entity
+        id="leftHand"
+        hand-tracking-controls="hand: left; modelStyle: mesh; modelColor: #360505;"
+        hand-tracking-grab-controls="hand: left;"
+      ></a-entity>
+      <a-entity
+        id="rightHand"
+        hand-tracking-controls="hand: right; modelStyle: mesh; modelColor: #aafffb;"
+        hand-tracking-grab-controls="hand: right;"
+      ></a-entity>
 
-        if (!this.grabbed) return;
+    
+      <!-- Jenga Tower: 4 layers, 3 blocks per layer -->
 
-        const object = this.grabbed;
-        const velocity = this.throwVelocity.clone();
-        const physicsSettings = this.bodyConfig;
+      <!-- Layer 1 -->
+      <a-box position="0.30 0.80 -0.55"
+        width="0.15" height="0.05" depth="0.05"
+        color="#403c02" obb-collider grabbable hold-physics
+        dynamic-body="mass: 1.5; linearDamping: 0.4; angularDamping: 0.5;"></a-box>
 
-        this.grabbed = null;
-        this.bodyConfig = null;
+      <a-box position="0.30 0.80 -0.40"
+        width="0.15" height="0.05" depth="0.05"
+        color="#132703" obb-collider grabbable hold-physics
+        dynamic-body="mass: 1.5; linearDamping: 0.4; angularDamping: 0.5;"></a-box>
 
-        object.removeAttribute('held');
+      <a-box position="0.30 0.80 -0.25"
+        width="0.15" height="0.05" depth="0.05"
+        color="#030f27" obb-collider grabbable hold-physics
+        dynamic-body="mass: 1.0; linearDamping: 0.4; angularDamping: 0.5;"></a-box>
 
-        // Listen for the physics body to be recreated.
-        const onBodyLoaded = () => {
+      <!-- Layer 2: Rotated 90 degrees -->
+      <a-box position="0.15 0.85 -0.40"
+        width="0.05" height="0.05" depth="0.15"
+        color="#765cd6" obb-collider grabbable hold-physics
+        dynamic-body="mass: 1.0; linearDamping: 0.4; angularDamping: 0.5;"></a-box>
 
-          if (object.body) {
+      <a-box position="0.30 0.85 -0.40"
+        width="0.05" height="0.05" depth="0.15"
+        color="#401902" obb-collider grabbable hold-physics
+        dynamic-body="mass: 1.0; linearDamping: 0.4; angularDamping: 0.5;"></a-box>
 
-            object.body.velocity.set(
-              velocity.x,
-              velocity.y,
-              velocity.z
-            );
+      <a-box position="0.45 0.85 -0.40"
+        width="0.05" height="0.05" depth="0.15"
+        color="#250327" obb-collider grabbable hold-physics
+        dynamic-body="mass: 1.0; linearDamping: 0.4; angularDamping: 0.5;"></a-box>
 
-            object.body.wakeUp();
-          }
+      <!-- Layer 3 -->
+      <a-box position="0.30 0.90 -0.55"
+        width="0.15" height="0.05" depth="0.05"
+        color="#c1ffcb" obb-collider grabbable hold-physics
+        dynamic-body="mass: 1.0; linearDamping: 0.4; angularDamping: 0.5;"></a-box>
 
-          object.removeEventListener('body-loaded', onBodyLoaded);
-        };
+      <a-box position="0.30 0.90 -0.40"
+        width="0.15" height="0.05" depth="0.05"
+        color="#8c6378" obb-collider grabbable hold-physics
+        dynamic-body="mass: 1.0; linearDamping: 0.4; angularDamping: 0.5;"></a-box>
 
-        object.addEventListener('body-loaded', onBodyLoaded);
+      <a-box position="0.30 0.90 -0.25"
+        width="0.15" height="0.05" depth="0.05"
+        color="#0272a4" obb-collider grabbable hold-physics
+        dynamic-body="mass: 1.0; linearDamping: 0.4; angularDamping: 0.5;"></a-box>
 
-        // Restore physics. Gravity and collisions resume.
-        object.setAttribute('dynamic-body', physicsSettings);
+      <!-- Layer 4: Rotated 90 degrees -->
+      <a-box position="0.15 0.95 -0.40"
+        width="0.05" height="0.05" depth="0.15"
+        color="#f4a261" obb-collider grabbable hold-physics
+        dynamic-body="mass: 1.0; linearDamping: 0.4; angularDamping: 0.5;"></a-box>
 
-        console.log('Released:', object);
-      },
+      <a-box position="0.30 0.95 -0.40"
+        width="0.05" height="0.05" depth="0.15"
+        color="#e76f51" obb-collider grabbable hold-physics
+        dynamic-body="mass: 1.0; linearDamping: 0.4; angularDamping: 0.5;"></a-box>
 
-      remove: function () {
+      <a-box position="0.45 0.95 -0.40"
+        width="0.05" height="0.05" depth="0.15"
+        color="#e9c46a" obb-collider grabbable hold-physics
+        dynamic-body="mass: 1.0; linearDamping: 0.4; angularDamping: 0.5;"></a-box>
 
-        this.el.removeEventListener('pinchstarted', this.onPinchStart);
-        this.el.removeEventListener('pinchmoved', this.onPinchMove);
-        this.el.removeEventListener('pinchended', this.onPinchEnd);
-      }
 
-    });
-
-  </script>
-</head>
-
-<body>
-
-  <a-scene
-    webxr="optionalFeatures: hand-tracking;"
-    physics="gravity: -9.8; debug: false; friction: 0.4; restitution: 0.2">
-
-    <!-- Background -->
-    <a-sky color="#1d3557"></a-sky>
-
-    <!-- Floor -->
-    <a-plane
-      position="0 0 -2"
-      rotation="-90 0 0"
-      width="6"
-      height="6"
-      color="#457b9d"
-      static-body>
-    </a-plane>
-
-    <!-- Table -->
-    <a-box
-      position="0 0.75 -0.5"
-      width="1.2"
-      height="0.05"
-      depth="0.6"
-      color="#a8dadc"
-      static-body>
-    </a-box>
-
-    <!-- LEFT HAND -->
-    <a-entity
-      id="leftHand"
-      hand-tracking-controls="
-        hand: left;
-        modelStyle: mesh;
-        modelColor: #360505;
-      "
-      pinch-grab>
-    </a-entity>
-
-    <!-- RIGHT HAND -->
-    <a-entity
-      id="rightHand"
-      hand-tracking-controls="
-        hand: right;
-        modelStyle: mesh;
-        modelColor: #aafffb;
-      "
-      pinch-grab>
-    </a-entity>
-
-    <!-- RED BOX -->
-    <a-box
-      class="grabbable"
-      position="-0.25 1.1 -0.45"
-      width="0.1"
-      height="0.1"
-      depth="0.1"
-      color="#e63946"
-      dynamic-body="mass: 1; shape: box">
-    </a-box>
-
-    <!-- YELLOW SPHERE -->
-    <a-sphere
-      class="grabbable"
-      position="0 1.25 -0.45"
-      radius="0.06"
-      color="#ffb703"
-      dynamic-body="mass: 0.5; shape: sphere">
-    </a-sphere>
-
-    <!-- GREEN CYLINDER -->
-    <a-cylinder
-      class="grabbable"
-      position="0.25 1.4 -0.45"
-      radius="0.05"
-      height="0.5"
-      color="#2a9d8f"
-      dynamic-body="mass: 0.8; shape: cylinder">
-    </a-cylinder>
-
-  </a-scene>
-
-</body>
+    </a-scene>
+  </body>
 </html>
